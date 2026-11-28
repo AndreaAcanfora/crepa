@@ -104,7 +104,10 @@ func buildChart(run Run) chart {
 			continue
 		}
 		xe := x(float64(e.Time.Sub(run.Start)) / float64(run.Step))
-		label := map[string]string{"fault": "✂ network cut", "heal": "✓ healed", "primary": "⚑ new primary"}[e.Kind]
+		label := map[string]string{"fault": run.Fault, "heal": run.Heal, "primary": "⚑ new primary"}[e.Kind]
+		if label == "" {
+			label = map[string]string{"fault": "✂ network cut", "heal": "✓ healed"}[e.Kind]
+		}
 		c.Markers = append(c.Markers, template.HTML(fmt.Sprintf(
 			`<line class="marker" x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f"/><text class="mlabel" x="%.1f" y="%.1f"><title>%s</title>%s</text>`,
 			xe, xe, top-4, h-bottom, xe+3, 11+float64(row%2)*13,

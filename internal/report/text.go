@@ -23,6 +23,8 @@ type Run struct {
 	Buckets []history.Bucket
 	Nodes   []string // node names, in legend order
 	Explain []string // workload-specific lines explaining the loss
+	Fault   string   // marker label of a fault in the HTML report (default "✂ network cut")
+	Heal    string   // marker label of its end (default "✓ healed")
 }
 
 var bars = []rune(" ▁▂▃▄▅▆▇█")

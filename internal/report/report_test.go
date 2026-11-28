@@ -71,3 +71,22 @@ func TestHTML(t *testing.T) {
 		}
 	}
 }
+
+func TestHTMLMarkerLabels(t *testing.T) {
+	for _, c := range []struct{ fault, heal, wantFault, wantHeal string }{
+		{"", "", "✂ network cut", "✓ healed"},
+		{"⏸ paused", "▶ resumed", "⏸ paused", "▶ resumed"},
+	} {
+		r := sampleRun()
+		r.Fault, r.Heal = c.fault, c.heal
+		var b bytes.Buffer
+		if err := HTML(&b, r); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{c.wantFault, c.wantHeal} {
+			if !strings.Contains(b.String(), want) {
+				t.Errorf("labels %q/%q: missing %q", c.fault, c.heal, want)
+			}
+		}
+	}
+}

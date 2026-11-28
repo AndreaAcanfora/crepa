@@ -106,3 +106,21 @@ func TestPartition(t *testing.T) {
 		t.Fatalf("partition execs:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestPauseUnpause(t *testing.T) {
+	var got []string
+	run := func(_ context.Context, _ string, args ...string) (string, error) {
+		got = append(got, strings.Join(args, " "))
+		return "", nil
+	}
+	c := Container{ID: "aaa", Name: "redis-1"}
+	if err := Pause(context.Background(), run, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := Unpause(context.Background(), run, c); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []string{"pause aaa", "unpause aaa"}) {
+		t.Fatalf("docker calls = %q", got)
+	}
+}
