@@ -464,7 +464,7 @@ func explain(kind string, r history.Report, events []history.Event, first docker
 		if kind == "pause-primary" {
 			cutOff = "a primary that wakes up without its replicas"
 			out = append(out,
-				fmt.Sprintf("%s was frozen, and %s while it was.", first.Name, lowerFirst(promoted[0])),
+				fmt.Sprintf("%s was frozen. %s while it was.", first.Name, promoted[0]),
 				fmt.Sprintf("When it resumed, %s still believed it was the primary and acknowledged writes until Sentinel demoted it and it threw them away.", first.Name))
 		} else {
 			out = append(out,
@@ -483,11 +483,4 @@ func explain(kind string, r history.Report, events []history.Event, first docker
 		out = append(out, "hint: min-replicas-max-lag still lets "+cutOff+" accept writes until the lag runs out; try crepa --wait-replicas 1.")
 	}
 	return out
-}
-
-func lowerFirst(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToLower(s[:1]) + s[1:]
 }

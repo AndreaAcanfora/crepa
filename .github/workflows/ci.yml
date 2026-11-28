@@ -46,6 +46,14 @@ jobs:
             files: -f examples/redis-sentinel/compose.yaml
             flags: --nemesis pause-primary --timeout 30s
             expect: 1
+          - name: pause-long-timeout-min-replicas
+            files: -f examples/redis-sentinel/compose.yaml -f examples/redis-sentinel/compose.min-replicas.yaml
+            flags: --nemesis pause-primary --timeout 30s
+            expect: 0
+          - name: pause-long-timeout-wait
+            files: -f examples/redis-sentinel/compose.yaml
+            flags: --nemesis pause-primary --timeout 30s --wait-replicas 1
+            expect: 0
           - name: pause-min-replicas
             files: -f examples/redis-sentinel/compose.yaml -f examples/redis-sentinel/compose.min-replicas.yaml
             flags: --nemesis pause-primary
