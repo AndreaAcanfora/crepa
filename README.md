@@ -74,6 +74,26 @@ a second.
 does not remove it. `WAIT` lost nothing here, but Redis does not promise that it never
 will: crepa tells you what happened in your setup, not what can't happen.
 
+## Pausing the primary
+
+`--nemesis pause-primary` freezes the primary with `docker pause` instead of cutting its
+network: what a long GC pause, a stalled VM or a swapped-out process looks like from
+outside. The sockets stay open; the node just stops answering. Sentinel promotes a
+replica, and when the old primary wakes up it still believes it is the primary until
+Sentinel demotes it.
+
+Whether that loses writes depends on your clients. Same cluster, 20-second pause:
+
+| client timeout | configuration | acknowledged | lost | what happened |
+|---|---|---:|---:|---|
+| 1 s | default | 7,210 | **0** | every client timed out during the pause, asked Sentinel again and moved to the new primary; nobody was left on the old one |
+| 30 s | default | 4,005 | **2,015** | the clients waited out the pause on the old primary, which woke up and kept acknowledging writes for about 10 s before Sentinel demoted it |
+| 30 s | `min-replicas-to-write 1`, `min-replicas-max-lag 5` | 4,005 | **5** | the 5 writes in flight when it froze were acknowledged on wake-up, before it noticed its replicas were gone; then it refused |
+| 30 s | default + `WAIT 1` | 2,002 | **0** | writes on the woken primary never reached a replica, so none were confirmed |
+
+A long timeout is what keeps a client from giving up on a slow but healthy server. Here
+it is what keeps it talking to a primary that is no longer one.
+
 ## What crepa does
 
 1. Starts your compose file as its own project (`crepa-<directory>`), so it never
@@ -86,8 +106,8 @@ will: crepa tells you what happened in your setup, not what can't happen.
    primary, stay on that connection until it fails, ask again. Each client adds unique
    numbers to a set and records whether the server confirmed, refused, or never
    answered.
-5. Cuts the network (`--nemesis`), keeps it cut for `--fault`, heals it, and keeps
-   writing for `--recover`.
+5. Cuts the network or pauses the primary (`--nemesis`), keeps it that way for
+   `--fault`, heals it, and keeps writing for `--recover`.
 6. Waits until the nodes agree again, reads the set back from the new primary and from
    every replica, and compares it with what the clients were told.
 
@@ -126,7 +146,7 @@ your services look different, use `--nodes` and `--sentinels`.
 | flag | default | |
 |---|---|---|
 | `-f` | compose.yaml | compose file, repeatable for overrides |
-| `--nemesis` | `isolate-primary` | `isolate-primary`, `halves` (random split of all nodes and sentinels) or `none` |
+| `--nemesis` | `isolate-primary` | `isolate-primary`, `halves` (random split of all nodes and sentinels), `pause-primary` (freeze the primary with `docker pause`) or `none` |
 | `--warmup` | 10s | healthy writing before the first fault |
 | `--fault` | 20s | how long each fault lasts |
 | `--recover` | 20s | healthy writing after each heal |
@@ -151,8 +171,7 @@ through it.
 
 - More workloads with their own failover: Postgres with Patroni, MongoDB replica sets,
   etcd, Kafka, RabbitMQ quorum queues.
-- More faults: one-way partitions, packet loss and latency, clock skew, paused
-  containers.
+- More faults: one-way partitions, packet loss and latency, clock skew.
 - Running the clients inside the compose network, so Docker Desktop works too.
 
 ## License
