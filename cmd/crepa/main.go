@@ -91,7 +91,7 @@ func run(args []string) int {
 	fs.IntVar(&cfg.port, "port", 6379, "Redis port inside the containers")
 	fs.IntVar(&cfg.sentinelPort, "sentinel-port", 26379, "Sentinel port inside the containers")
 	fs.StringVar(&cfg.masterName, "master-name", "", "Sentinel master name (default: asked to Sentinel)")
-	fs.StringVar(&cfg.nemesis, "nemesis", "isolate-primary", "fault to inject: isolate-primary, halves or none")
+	fs.StringVar(&cfg.nemesis, "nemesis", "isolate-primary", "fault to inject: isolate-primary, halves, pause-primary or none")
 	fs.DurationVar(&cfg.warmup, "warmup", 10*time.Second, "healthy writing before the first fault")
 	fs.DurationVar(&cfg.fault, "fault", 20*time.Second, "how long each fault lasts")
 	fs.DurationVar(&cfg.recov, "recover", 20*time.Second, "healthy writing after each heal")
@@ -133,9 +133,9 @@ func (c *config) validate() error {
 		return errors.New("--clients and --rate must be positive and --cycles not negative")
 	}
 	switch c.nemesis {
-	case "isolate-primary", "halves", "none":
+	case "isolate-primary", "halves", "pause-primary", "none":
 	default:
-		return fmt.Errorf("unknown --nemesis %q (isolate-primary, halves, none)", c.nemesis)
+		return fmt.Errorf("unknown --nemesis %q (isolate-primary, halves, pause-primary, none)", c.nemesis)
 	}
 	if len(c.files) == 0 {
 		for _, f := range []string{"compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"} {
@@ -239,6 +239,9 @@ func runRedis(ctx context.Context, cfg config) (code int, err error) {
 	start = h.Start
 	h.OnEvent = func(e history.Event) {
 		prefix := map[string]string{"fault": "✂ ", "heal": "✓ ", "primary": "⚑ "}[e.Kind]
+		if cfg.nemesis == "pause-primary" && e.Kind == "fault" {
+			prefix = "⏸ "
+		}
 		logf("%s%s", prefix, e.Text)
 	}
 	logf("primary is %s; writing %.0f/s from %d clients%s", primary.Name, cfg.workload.Rate, cfg.workload.Clients, waitNote(cfg.workload))
@@ -270,22 +273,23 @@ func runRedis(ctx context.Context, cfg config) (code int, err error) {
 	}
 	all := append(append([]docker.Container{}, nodes...), sentinels...)
 	for i := 0; i < cfg.cycles && cfg.nemesis != "none"; i++ {
-		groups, text, err := nemesis(cfg.nemesis, cl, all, rng)
+		f, err := nemesis(cfg.nemesis, cl, nw, all, rng)
 		if err != nil {
 			return 2, err
 		}
-		if err := nw.Partition(ctx, groups); err != nil {
+		if err := f.apply(ctx); err != nil {
+			f.heal(context.Background())
 			return 2, err
 		}
-		h.Event("fault", text)
+		h.Event("fault", f.text)
 		if err := sleep(cfg.fault); err != nil {
-			nw.Heal(context.Background())
+			f.heal(context.Background())
 			return 2, err
 		}
-		if err := nw.Heal(ctx); err != nil {
+		if err := f.heal(ctx); err != nil {
 			return 2, err
 		}
-		h.Event("heal", "network healed")
+		h.Event("heal", f.healText)
 		if err := sleep(cfg.recov); err != nil {
 			return 2, err
 		}
@@ -328,7 +332,10 @@ func runRedis(ctx context.Context, cfg config) (code int, err error) {
 		Report:  rep,
 		Buckets: history.Timeline(h, rep, step),
 		Nodes:   names,
-		Explain: explain(rep, h.Events(), primary, safety, cfg.workload),
+		Explain: explain(cfg.nemesis, rep, h.Events(), primary, safety, cfg.workload),
+	}
+	if cfg.nemesis == "pause-primary" {
+		r.Fault, r.Heal = "⏸ paused", "▶ resumed"
 	}
 	report.Text(out, r)
 	if cfg.reportPath != "" {
@@ -387,13 +394,26 @@ func primarySafety(cl *redis.Cluster, p docker.Container) string {
 	return fmt.Sprintf("min-replicas-to-write %s, min-replicas-max-lag %s", n, lag)
 }
 
-// nemesis picks the groups for one fault.
-func nemesis(kind string, cl *redis.Cluster, all []docker.Container, rng *rand.Rand) ([][]docker.Container, string, error) {
+// fault is one injected failure: apply starts it, heal ends it.
+type fault struct {
+	text, healText string
+	apply, heal    func(context.Context) error
+}
+
+// nemesis picks the next fault.
+func nemesis(kind string, cl *redis.Cluster, nw *docker.Net, all []docker.Container, rng *rand.Rand) (fault, error) {
+	partition := func(groups [][]docker.Container, text string) fault {
+		return fault{
+			text: text, healText: "network healed",
+			apply: func(ctx context.Context) error { return nw.Partition(ctx, groups) },
+			heal:  nw.Heal,
+		}
+	}
 	switch kind {
 	case "isolate-primary":
 		p, err := cl.Primary()
 		if err != nil {
-			return nil, "", err
+			return fault{}, err
 		}
 		var rest []docker.Container
 		for _, c := range all {
@@ -401,7 +421,7 @@ func nemesis(kind string, cl *redis.Cluster, all []docker.Container, rng *rand.R
 				rest = append(rest, c)
 			}
 		}
-		return [][]docker.Container{{p}, rest}, fmt.Sprintf("isolated %s (the primary) from %s", p.Name, redis.Names(rest)), nil
+		return partition([][]docker.Container{{p}, rest}, fmt.Sprintf("isolated %s (the primary) from %s", p.Name, redis.Names(rest))), nil
 	case "halves":
 		perm := rng.Perm(len(all))
 		var a, b []docker.Container
@@ -412,13 +432,23 @@ func nemesis(kind string, cl *redis.Cluster, all []docker.Container, rng *rand.R
 				b = append(b, all[j])
 			}
 		}
-		return [][]docker.Container{a, b}, fmt.Sprintf("split the network: [%s] | [%s]", redis.Names(a), redis.Names(b)), nil
+		return partition([][]docker.Container{a, b}, fmt.Sprintf("split the network: [%s] | [%s]", redis.Names(a), redis.Names(b))), nil
+	case "pause-primary":
+		p, err := cl.Primary()
+		if err != nil {
+			return fault{}, err
+		}
+		return fault{
+			text: fmt.Sprintf("paused %s (the primary)", p.Name), healText: fmt.Sprintf("resumed %s", p.Name),
+			apply: func(ctx context.Context) error { return docker.Pause(ctx, docker.CLI, p) },
+			heal:  func(ctx context.Context) error { return docker.Unpause(ctx, docker.CLI, p) },
+		}, nil
 	}
-	return nil, "", fmt.Errorf("unknown nemesis %q", kind)
+	return fault{}, fmt.Errorf("unknown nemesis %q", kind)
 }
 
 // explain says why the writes were lost, for the Redis Sentinel case.
-func explain(r history.Report, events []history.Event, first docker.Container, safety string, w redis.Workload) []string {
+func explain(kind string, r history.Report, events []history.Event, first docker.Container, safety string, w redis.Workload) []string {
 	if len(r.Lost) == 0 {
 		return nil
 	}
@@ -429,20 +459,35 @@ func explain(r history.Report, events []history.Event, first docker.Container, s
 		}
 	}
 	var out []string
+	cutOff := "an isolated primary"
 	if r.LostByNode[first.Name] > 0 && len(promoted) > 0 {
-		out = append(out,
-			fmt.Sprintf("%s kept acknowledging writes while it was cut off from the replicas and the sentinels.", first.Name),
-			fmt.Sprintf("%s. When the network healed, %s became a replica and threw away what it had accepted alone.", promoted[0], first.Name))
-		if after := len(r.Lost) - r.LostInFault; after > 0 {
-			out = append(out, fmt.Sprintf("%s of the lost writes came after the heal: %s still answered as primary until Sentinel demoted it.",
-				report.Commas(after), first.Name))
+		if kind == "pause-primary" {
+			cutOff = "a primary that wakes up without its replicas"
+			out = append(out,
+				fmt.Sprintf("%s was frozen, and %s while it was.", first.Name, lowerFirst(promoted[0])),
+				fmt.Sprintf("When it resumed, %s still believed it was the primary and acknowledged writes until Sentinel demoted it and it threw them away.", first.Name))
+		} else {
+			out = append(out,
+				fmt.Sprintf("%s kept acknowledging writes while it was cut off from the replicas and the sentinels.", first.Name),
+				fmt.Sprintf("%s. When the network healed, %s became a replica and threw away what it had accepted alone.", promoted[0], first.Name))
+			if after := len(r.Lost) - r.LostInFault; after > 0 {
+				out = append(out, fmt.Sprintf("%s of the lost writes came after the heal: %s still answered as primary until Sentinel demoted it.",
+					report.Commas(after), first.Name))
+			}
 		}
 	}
 	switch {
 	case strings.HasPrefix(safety, "min-replicas-to-write 0") && w.WaitReplicas == 0:
-		out = append(out, "hint: min-replicas-to-write 1 with a low min-replicas-max-lag makes an isolated primary refuse writes; WAIT (crepa --wait-replicas 1) makes clients wait for a replica.")
+		out = append(out, "hint: min-replicas-to-write 1 with a low min-replicas-max-lag makes "+cutOff+" refuse writes; WAIT (crepa --wait-replicas 1) makes clients wait for a replica.")
 	case w.WaitReplicas == 0:
-		out = append(out, "hint: min-replicas-max-lag still lets the isolated primary accept writes until the lag runs out; try crepa --wait-replicas 1.")
+		out = append(out, "hint: min-replicas-max-lag still lets "+cutOff+" accept writes until the lag runs out; try crepa --wait-replicas 1.")
 	}
 	return out
+}
+
+func lowerFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToLower(s[:1]) + s[1:]
 }

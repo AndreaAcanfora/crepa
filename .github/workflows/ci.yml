@@ -38,6 +38,18 @@ jobs:
             files: -f examples/redis-sentinel/compose.yaml
             flags: --wait-replicas 1
             expect: 0
+          - name: pause
+            files: -f examples/redis-sentinel/compose.yaml
+            flags: --nemesis pause-primary
+            expect: 1
+          - name: pause-min-replicas
+            files: -f examples/redis-sentinel/compose.yaml -f examples/redis-sentinel/compose.min-replicas.yaml
+            flags: --nemesis pause-primary
+            expect: 0
+          - name: pause-wait
+            files: -f examples/redis-sentinel/compose.yaml
+            flags: --nemesis pause-primary --wait-replicas 1
+            expect: 0
           - name: no-fault
             files: -f examples/redis-sentinel/compose.yaml
             flags: --nemesis none

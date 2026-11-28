@@ -51,6 +51,20 @@ func (c Container) IP() string {
 	return c.IPs[0]
 }
 
+// Pause freezes every process of a container with the cgroup freezer, the way
+// a long GC pause or a stalled VM would. Its sockets stay open, so peers see
+// a node that stops answering, not one that went away.
+func Pause(ctx context.Context, run Runner, c Container) error {
+	_, err := run(ctx, "", "pause", c.ID)
+	return err
+}
+
+// Unpause resumes a container frozen by Pause.
+func Unpause(ctx context.Context, run Runner, c Container) error {
+	_, err := run(ctx, "", "unpause", c.ID)
+	return err
+}
+
 // Project is a compose project crepa owns for the length of a run.
 type Project struct {
 	Files []string
